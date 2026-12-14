@@ -1,0 +1,53 @@
+# Verifies the OpenVEX attestation on the arm64 image only, then reads it with
+# extractPayload and denies the image when arm64 is affected by CVE-0000-00001.
+#
+# Expected results:
+# - platforms-signed is denied with the VEX message, because arm64 is affected.
+# - platform-missing and unsigned are denied, because the arm64 image has no
+#   attestation.
+# - index-signed is denied, because it has no VEX attestation.
+#
+# Change both "arm64" arguments to "amd64", and platforms-signed and
+# platform-missing pass, because amd64 is not_affected.
+apiVersion: policies.kyverno.io/v1beta1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-multiarch-vex-arm64
+spec:
+  validationActions: [Deny]
+  webhookConfiguration:
+    timeoutSeconds: 15
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        resources: ["pods"]
+        operations: ["CREATE", "UPDATE"]
+  matchImageReferences:
+    - glob: "ghcr.io/kyverno/test-images/multiarch:*"
+  attestations:
+    - name: vex
+      intoto:
+        type: https://openvex.dev/ns
+  attestors:
+    - name: cosign
+      cosign:
+        keys:
+          publicKeys: |-
+            -----BEGIN PUBLIC KEY-----
+            MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPEDZl3iOJwr77T2bS9vgonwzERmG
+            PKd/xnmHKfvkbLquVC6NnH8dgPVq8p0H45H2H9CqzqGv+rn99xAWGLE30A==
+            -----END PUBLIC KEY-----
+  validations:
+    - expression: >-
+        images.containers.map(image,
+          verifyAttestationSignatures(image, attestations.vex, [attestors.cosign], "arm64")
+        ).all(e, e > 0)
+      message: "Failed to verify the OpenVEX attestation on the arm64 image"
+    - expression: >-
+        images.containers.map(image,
+          extractPayload(image, attestations.vex, "arm64").statements.all(s,
+            s.vulnerability.name != 'CVE-0000-00001' || s.status == 'not_affected')
+        ).all(e, e)
+      message: "The arm64 image is affected by CVE-0000-00001"
