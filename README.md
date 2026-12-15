@@ -15,8 +15,14 @@ repository host multiple CI/testing image use-cases over time.
 ## Current use-cases
 
 - [`cosign/`](./cosign/) - cosign verification and attestation test images
+- [`multiarch/`](./multiarch/) - multi-arch images with signatures and
+  attestations on the platform digests instead of the image index
 
 ## Publishing
 
-The GitHub Actions workflow in `.github/workflows/cosign.yml` builds the images
-from `cosign/` and publishes the resulting tags to `ghcr.io/<owner>/<repo>/cosign`.
+Each use case has its own GitHub Actions workflow:
+
+- `.github/workflows/cosign.yml` builds the images from `cosign/` and publishes
+  the resulting tags to `ghcr.io/<owner>/<repo>/cosign`.
+- `.github/workflows/multiarch.yml` builds the images from `multiarch/` and
+  publishes the resulting tags to `ghcr.io/<owner>/<repo>/multiarch`.

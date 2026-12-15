@@ -1,0 +1,180 @@
+name: Multi-arch images
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/multiarch.yml"
+      - "multiarch/**"
+  pull_request:
+    paths:
+      - ".github/workflows/multiarch.yml"
+      - "multiarch/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}/multiarch
+  IMAGE_CONTEXT: ./multiarch
+  COSIGN_VERSION: v2.4.1
+  COSIGN_PUBLIC_KEY: ./cosign/examples/cosign.pub
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The index digest is signed and attested. Platform images are not.
+          - tag: index-signed
+            sign_mode: index
+            platforms: ""
+          # Every platform image is signed and attested. The index is not.
+          - tag: platforms-signed
+            sign_mode: platforms
+            platforms: "amd64 arm64"
+          # Only the amd64 image is signed and attested. The index and the
+          # arm64 image are not.
+          - tag: platform-missing
+            sign_mode: platforms
+            platforms: "amd64"
+          - tag: unsigned
+            sign_mode: ""
+            platforms: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.CR_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Keep the BuildKit provenance attestation. It adds unknown/unknown
+      # attestation manifests to the index, which Kyverno must skip.
+      - name: Build image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.IMAGE_CONTEXT }}
+          push: ${{ github.event_name != 'pull_request' }}
+          platforms: linux/amd64,linux/arm64
+          provenance: mode=min
+          tags: ${{ env.IMAGE_REPOSITORY }}:${{ matrix.tag }}
+          build-args: |
+            IMAGE_TYPE=${{ matrix.tag }}
+
+      - name: Resolve platform digests
+        if: github.event_name != 'pull_request'
+        env:
+          INDEX_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect --raw "${IMAGE_REPOSITORY}@${INDEX_DIGEST}" > "${RUNNER_TEMP}/index.json"
+          jq -r '.manifests[]
+            | select(.platform.os != "unknown" and .platform.architecture != "unknown")
+            | "\(.platform.architecture) \(.digest)"' "${RUNNER_TEMP}/index.json" > "${RUNNER_TEMP}/platforms.txt"
+          {
+            echo "### ${IMAGE_REPOSITORY}:${{ matrix.tag }}"
+            echo
+            echo "| Platform | Digest |"
+            echo "|---|---|"
+            echo "| index | \`${INDEX_DIGEST}\` |"
+            jq -r '.manifests[] | "| \(.platform.os)/\(.platform.architecture) | `\(.digest)` |"' "${RUNNER_TEMP}/index.json"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          cat "${RUNNER_TEMP}/platforms.txt"
+          # Fail early if the build did not produce both platform images.
+          test "$(wc -l < "${RUNNER_TEMP}/platforms.txt")" -eq 2
+
+      - name: Install cosign
+        if: github.event_name != 'pull_request' && matrix.sign_mode != ''
+        run: |
+          curl -sSL -o /tmp/cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          sudo mv /tmp/cosign /usr/local/bin/cosign
+          sudo chmod +x /usr/local/bin/cosign
+          cosign version
+
+      - name: Install syft
+        if: github.event_name != 'pull_request' && matrix.sign_mode != ''
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Sign and attest the index
+        if: github.event_name != 'pull_request' && matrix.sign_mode == 'index'
+        env:
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          INDEX_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          key="${RUNNER_TEMP}/cosign.key"
+          trap 'rm -f "${key}"' EXIT
+          printf '%s' "${COSIGN_PRIVATE_KEY}" > "${key}"
+          ref="${IMAGE_REPOSITORY}@${INDEX_DIGEST}"
+          syft "${ref}" -o "spdx-json=${RUNNER_TEMP}/sbom.spdx.json"
+          cosign sign --key "${key}" --yes "${ref}"
+          cosign attest --key "${key}" --yes --type spdxjson --predicate "${RUNNER_TEMP}/sbom.spdx.json" "${ref}"
+
+      - name: Sign and attest platform images
+        if: github.event_name != 'pull_request' && matrix.sign_mode == 'platforms'
+        env:
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          PLATFORMS: ${{ matrix.platforms }}
+        run: |
+          key="${RUNNER_TEMP}/cosign.key"
+          trap 'rm -f "${key}"' EXIT
+          printf '%s' "${COSIGN_PRIVATE_KEY}" > "${key}"
+          for arch in ${PLATFORMS}; do
+            digest="$(awk -v a="${arch}" '$1 == a { print $2 }' "${RUNNER_TEMP}/platforms.txt")"
+            test -n "${digest}"
+            ref="${IMAGE_REPOSITORY}@${digest}"
+            echo "Signing and attesting ${arch}: ${ref}"
+            syft "${ref}" -o "spdx-json=${RUNNER_TEMP}/sbom-${arch}.spdx.json"
+            ./multiarch/scripts/vex.sh "${ref}" "${arch}" > "${RUNNER_TEMP}/vex-${arch}.json"
+            cosign sign --key "${key}" --yes "${ref}"
+            cosign attest --key "${key}" --yes --type spdxjson --predicate "${RUNNER_TEMP}/sbom-${arch}.spdx.json" "${ref}"
+            cosign attest --key "${key}" --yes --type openvex --predicate "${RUNNER_TEMP}/vex-${arch}.json" "${ref}"
+          done
+
+      # Check the published layout: each digest named in the tag table
+      # verifies, and every other digest does not.
+      - name: Verify signatures
+        if: github.event_name != 'pull_request'
+        env:
+          INDEX_DIGEST: ${{ steps.build.outputs.digest }}
+          SIGN_MODE: ${{ matrix.sign_mode }}
+          PLATFORMS: ${{ matrix.platforms }}
+        run: |
+          expect() {
+            want="$1"
+            ref="$2"
+            if cosign verify --key "${COSIGN_PUBLIC_KEY}" "${ref}" > /dev/null 2>&1; then got=signed; else got=unsigned; fi
+            echo "${ref}: ${got} (want ${want})"
+            test "${got}" = "${want}"
+          }
+          if ! command -v cosign > /dev/null; then
+            echo "Nothing is signed for this tag."
+            exit 0
+          fi
+          if [ "${SIGN_MODE}" = "index" ]; then want=signed; else want=unsigned; fi
+          expect "${want}" "${IMAGE_REPOSITORY}@${INDEX_DIGEST}"
+          while read -r arch digest; do
+            want=unsigned
+            for signed in ${PLATFORMS}; do
+              if [ "${signed}" = "${arch}" ]; then want=signed; fi
+            done
+            expect "${want}" "${IMAGE_REPOSITORY}@${digest}"
+          done < "${RUNNER_TEMP}/platforms.txt"
