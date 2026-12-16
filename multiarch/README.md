@@ -41,7 +41,10 @@ platform's payload `extractPayload` returned.
 
 The following table shows the result of `verifyImageSignatures` and
 `verifyAttestationSignatures` with the SBOM attestation, with and without the
-optional `arch` argument.
+optional `arch` argument. The results without `arch` assume the automatic
+fallback is turned on with `--enableMultiArchImageVerification=true`. It's off
+by default, and then `platforms-signed` and `platform-missing` are denied
+without `arch`. Calls with `arch` give the same results either way.
 
 | Tag | Without `arch` | With `arch` `amd64` | With `arch` `arm64` |
 |-----|----------------|---------------------|---------------------|

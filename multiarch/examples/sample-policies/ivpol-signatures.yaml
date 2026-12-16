@@ -1,6 +1,8 @@
 # Verifies the key-based signature on the index, or on every platform image
-# when the index is unsigned. Expected results: index-signed and
-# platforms-signed pass, and platform-missing and unsigned are denied.
+# when the index is unsigned. Expected results with
+# --enableMultiArchImageVerification=true: index-signed and platforms-signed
+# pass, and platform-missing and unsigned are denied. The fallback is off by
+# default, so without the flag platforms-signed is denied too.
 apiVersion: policies.kyverno.io/v1beta1
 kind: ImageValidatingPolicy
 metadata:
