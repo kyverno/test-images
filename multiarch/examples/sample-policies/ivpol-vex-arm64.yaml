@@ -9,12 +9,20 @@
 #
 # Change both "arm64" arguments to "amd64", and platforms-signed and
 # platform-missing pass, because amd64 is not_affected.
+#
+# The arch argument needs a Kyverno build that includes
+# https://github.com/kyverno/kyverno/pull/19152. A check with arch covers only
+# one platform, so required is false. extractPayload returns the in-toto
+# statement, so the OpenVEX document is its predicate.
 apiVersion: policies.kyverno.io/v1beta1
 kind: ImageValidatingPolicy
 metadata:
   name: verify-multiarch-vex-arm64
 spec:
   validationActions: [Deny]
+  validationConfigurations:
+    verifyDigest: false
+    required: false
   webhookConfiguration:
     timeoutSeconds: 15
   failurePolicy: Fail
@@ -33,8 +41,8 @@ spec:
   attestors:
     - name: cosign
       cosign:
-        keys:
-          publicKeys: |-
+        key:
+          data: |-
             -----BEGIN PUBLIC KEY-----
             MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPEDZl3iOJwr77T2bS9vgonwzERmG
             PKd/xnmHKfvkbLquVC6NnH8dgPVq8p0H45H2H9CqzqGv+rn99xAWGLE30A==
@@ -47,7 +55,7 @@ spec:
       message: "Failed to verify the OpenVEX attestation on the arm64 image"
     - expression: >-
         images.containers.map(image,
-          extractPayload(image, attestations.vex, "arm64").statements.all(s,
+          extractPayload(image, attestations.vex, "arm64").predicate.statements.all(s,
             s.vulnerability.name != 'CVE-0000-00001' || s.status == 'not_affected')
         ).all(e, e)
       message: "The arm64 image is affected by CVE-0000-00001"

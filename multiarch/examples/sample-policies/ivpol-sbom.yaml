@@ -7,6 +7,8 @@ metadata:
   name: verify-multiarch-sbom-attestation
 spec:
   validationActions: [Deny]
+  validationConfigurations:
+    verifyDigest: false
   webhookConfiguration:
     timeoutSeconds: 15
   failurePolicy: Fail
@@ -25,8 +27,8 @@ spec:
   attestors:
     - name: cosign
       cosign:
-        keys:
-          publicKeys: |-
+        key:
+          data: |-
             -----BEGIN PUBLIC KEY-----
             MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPEDZl3iOJwr77T2bS9vgonwzERmG
             PKd/xnmHKfvkbLquVC6NnH8dgPVq8p0H45H2H9CqzqGv+rn99xAWGLE30A==
